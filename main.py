@@ -9,16 +9,10 @@ from aiohttp import web
 from aiogram import Bot, Dispatcher, F
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
-from aiogram.filters import Command, CommandStart
+from aiogram.filters import CommandStart
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
-from aiogram.types import (
-    CallbackQuery,
-    InlineKeyboardButton,
-    InlineKeyboardMarkup,
-    Message,
-    Update,
-)
+from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message, Update
 
 BOT_TOKEN = os.getenv("BOT_TOKEN")
 if not BOT_TOKEN:
@@ -26,104 +20,142 @@ if not BOT_TOKEN:
 
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("username_hunter")
-
 bot = Bot(BOT_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
 dp = Dispatcher()
 rng = random.SystemRandom()
-ALLOWED = string.ascii_lowercase + string.digits + "_"
+
+# Curated words: meaningful, readable, brand-like handles. Digits are never generated.
+WORDS = {
+    "luxury": [
+        "maison", "velvet", "ivory", "sable", "pearl", "cashmere", "silk",
+        "satin", "opal", "aurelia", "aurum", "allure", "couture", "atelier",
+        "monogram", "celeste", "solenne", "louvre", "valora", "noelle",
+        "marais", "bijou", "amour", "muse", "essence", "elite", "royale",
+    ],
+    "minimal": [
+        "form", "still", "pure", "mono", "line", "muse", "frame", "shape",
+        "space", "origin", "object", "studio", "method", "modern", "simple",
+        "essence", "theory", "edition", "archive", "volume", "neutral",
+    ],
+    "french": [
+        "maison", "marais", "lumiere", "amour", "bijou", "beau", "belle",
+        "etoile", "cherie", "noir", "blanc", "fleur", "soleil", "reve",
+        "atelier", "couture", "paris", "muse", "monet", "louvre",
+    ],
+    "dark": [
+        "noir", "nocturne", "raven", "onyx", "shadow", "obsidian", "eclipse",
+        "midnight", "velour", "mystic", "phantom", "umbra", "moon", "dusk",
+        "silence", "void", "afterdark", "black", "rune",
+    ],
+    "soft": [
+        "serene", "cloud", "lilac", "petal", "bloom", "angel", "dove",
+        "sunday", "honey", "dream", "mellow", "blush", "vanilla", "peony",
+        "floral", "amora", "alma", "solace", "muse", "grace", "eden",
+    ],
+}
+STYLE_LABELS = {
+    "luxury": "Quiet luxury",
+    "minimal": "Минимализм",
+    "french": "French mood",
+    "dark": "Dark elegance",
+    "soft": "Soft aesthetic",
+    "all": "Все стили",
+}
+LENGTH_RANGES = {
+    "5-6": (5, 6),
+    "7-8": (7, 8),
+    "9-10": (9, 10),
+    "11-14": (11, 14),
+    "any": (5, 18),
+}
 
 
 class Setup(StatesGroup):
+    style = State()
     length = State()
-    prefix = State()
-    contains = State()
-    suffix = State()
-    exclude = State()
-    alphabet = State()
     amount = State()
 
 
 def get_webhook_secret() -> str:
-    """Convert Render's secret to Telegram's allowed ASCII token format."""
     raw = os.getenv("WEBHOOK_SECRET", "")
     return hashlib.sha256(raw.encode("utf-8")).hexdigest() if raw else ""
 
 
-def menu() -> InlineKeyboardMarkup:
+def keyboard(rows):
     return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="✦ Сгенерировать username", callback_data="new")],
-        [InlineKeyboardButton(text="Как проверить доступность", callback_data="help")],
+        [InlineKeyboardButton(text=label, callback_data=data) for label, data in row]
+        for row in rows
     ])
 
 
-def clean(value: str) -> str:
-    return value.strip().lower().removeprefix("@").strip()
+def main_menu():
+    return keyboard([
+        [("✦ Подобрать username", "new")],
+        [("Как проверить доступность", "help")],
+    ])
 
 
-def valid_fragment(value: str) -> bool:
-    return all(ch in ALLOWED for ch in value)
+def style_menu():
+    return keyboard([
+        [("Quiet luxury", "style:luxury"), ("Минимализм", "style:minimal")],
+        [("French mood", "style:french"), ("Dark elegance", "style:dark")],
+        [("Soft aesthetic", "style:soft"), ("Все стили", "style:all")],
+    ])
 
 
-def generate_candidates(
-    *,
-    length: int,
-    prefix: str = "",
-    contains: str = "",
-    suffix: str = "",
-    exclude: str = "",
-    alphabet: str = string.ascii_lowercase + string.digits,
-    amount: int = 10,
-) -> list[str]:
-    """Generate unique Telegram username candidates; does not check availability."""
-    if not 5 <= length <= 32:
-        raise ValueError("length must be between 5 and 32")
-    if not 1 <= amount <= 30:
-        raise ValueError("amount must be between 1 and 30")
-    for fragment in (prefix, contains, suffix, exclude):
-        if not valid_fragment(fragment):
-            raise ValueError("fragments may contain only a-z, 0-9 and underscore")
-    if len(prefix) + len(suffix) > length or len(contains) > length:
-        raise ValueError("filters do not fit the selected length")
+def length_menu():
+    return keyboard([
+        [("5–6 символов", "length:5-6"), ("7–8 символов", "length:7-8")],
+        [("9–10 символов", "length:9-10"), ("11–14 символов", "length:11-14")],
+        [("Любая длина", "length:any")],
+    ])
 
-    alphabet = "".join(dict.fromkeys(alphabet))
-    if not alphabet or any(ch not in ALLOWED for ch in alphabet):
-        raise ValueError("invalid alphabet")
 
-    if prefix and not prefix[0].isalpha():
-        raise ValueError("username must start with a letter")
-    if prefix:
-        first_choices = prefix[0]
-    else:
-        first_choices = "".join(ch for ch in string.ascii_lowercase if ch in alphabet)
-    if not first_choices:
-        raise ValueError("alphabet must contain at least one Latin letter")
+def amount_menu():
+    return keyboard([
+        [("10 вариантов", "amount:10"), ("20 вариантов", "amount:20")],
+        [("30 вариантов", "amount:30")],
+        [("← Назад", "back:length")],
+    ])
 
-    middle_length = length - len(prefix) - len(suffix)
-    middle_alphabet = alphabet
-    found: set[str] = set()
-    attempts = 0
-    max_attempts = max(25000, amount * 5000)
 
-    while len(found) < amount and attempts < max_attempts:
-        attempts += 1
-        if prefix:
-            middle = "".join(rng.choice(middle_alphabet) for _ in range(middle_length))
-            candidate = prefix + middle + suffix
-        else:
-            first = rng.choice(first_choices)
-            remaining = length - 1 - len(suffix)
-            middle = "".join(rng.choice(middle_alphabet) for _ in range(remaining))
-            candidate = first + middle + suffix
+def build_candidates(style: str, length_key: str, amount: int) -> list[str]:
+    low, high = LENGTH_RANGES[length_key]
+    source = list(WORDS.values()) if style == "all" else [WORDS[style]]
+    words = list(dict.fromkeys(word for group in source for word in group))
+    candidates = set()
 
-        if len(candidate) != length:
-            continue
-        if contains and contains not in candidate:
-            continue
-        if exclude and exclude in candidate:
-            continue
-        found.add(candidate)
+    # First include real dictionary words that fit the chosen range.
+    for word in words:
+        if low <= len(word) <= high:
+            candidates.add(word)
 
-    return sorted(found)
+    # Then combine meaningful words into readable, pronounceable handles.
+    for first in words:
+        for second in words:
+            if first == second:
+                continue
+            joined = first + second
+            if low <= len(joined) <= high:
+                candidates.add(joined)
+            separated = first + "_" + second
+            if low <= len(separated) <= high:
+                candidates.add(separated)
+
+    # Cross-style combinations add variety without random character strings.
+    if style != "all":
+        for other_style, other_words in WORDS.items():
+            if other_style == style:
+                continue
+            for first in WORDS[style]:
+                for second in other_words:
+                    joined = first + second
+                    if low <= len(joined) <= high:
+                        candidates.add(joined)
+
+    result = list(candidates)
+    rng.shuffle(result)
+    return result[:amount]
 
 
 @dp.message(CommandStart())
@@ -131,29 +163,9 @@ async def start(message: Message, state: FSMContext):
     await state.clear()
     await message.answer(
         "<b>USERNAME HUNTER</b>\n"
-        "<i>Генератор Telegram username</i>\n\n"
-        "Подбери короткий username с нужными буквами, цифрами и условиями. "
-        "Без регистрации и базы данных.",
-        reply_markup=menu(),
-    )
-
-
-@dp.message(Command("cancel"))
-async def cancel(message: Message, state: FSMContext):
-    await state.clear()
-    await message.answer("Настройка отменена.", reply_markup=menu())
-
-
-@dp.callback_query(F.data == "help")
-async def help_callback(callback: CallbackQuery):
-    await callback.answer()
-    await callback.message.answer(
-        "<b>О проверке доступности</b>\n\n"
-        "Telegram Bot API не умеет достоверно проверять, можно ли занять "
-        "произвольный личный username. Отсутствие профиля по ссылке не означает, "
-        "что имя свободно: оно может быть зарезервировано или недоступно.\n\n"
-        "Бот генерирует кандидаты и открывает их ссылки для ручной проверки. "
-        "Он не выдаёт непроверенные имена за свободные."
+        "<i>Curated Telegram usernames</i>\n\n"
+        "Не случайный набор букв, а осмысленные сочетания в эстетике premium.",
+        reply_markup=main_menu(),
     )
 
 
@@ -161,127 +173,109 @@ async def help_callback(callback: CallbackQuery):
 async def new_generation(callback: CallbackQuery, state: FSMContext):
     await callback.answer()
     await state.clear()
-    await state.set_state(Setup.length)
-    await callback.message.answer(
-        "<b>Настройка · 1/7</b>\n"
-        "Укажи длину username от 5 до 32 символов. Например: <code>5</code>"
+    await state.set_state(Setup.style)
+    await callback.message.edit_text(
+        "<b>01 / Стиль</b>\nВыбери настроение username:",
+        reply_markup=style_menu(),
     )
 
 
-@dp.message(Setup.length)
-async def set_length(message: Message, state: FSMContext):
-    try:
-        value = int((message.text or "").strip())
-        if not 5 <= value <= 32:
-            raise ValueError
-    except ValueError:
-        await message.answer("Введи целое число от 5 до 32.")
+@dp.callback_query(F.data.startswith("style:"))
+async def choose_style(callback: CallbackQuery, state: FSMContext):
+    await callback.answer()
+    style = callback.data.split(":", 1)[1]
+    if style not in (*WORDS.keys(), "all"):
         return
-    await state.update_data(length=value)
-    await state.set_state(Setup.prefix)
-    await message.answer("<b>2/7 · Начинается с</b>\nФрагмент или <code>-</code>, чтобы пропустить.")
+    await state.update_data(style=style)
+    await state.set_state(Setup.length)
+    await callback.message.edit_text(
+        f"<b>02 / Длина</b>\nСтиль: <b>{STYLE_LABELS[style]}</b>\nВыбери длину:",
+        reply_markup=length_menu(),
+    )
 
 
-async def get_fragment(message: Message, state: FSMContext, field: str, next_state, prompt: str):
-    value = clean(message.text or "")
-    if value == "-":
-        value = ""
-    if value and not valid_fragment(value):
-        await message.answer("Только латинские буквы, цифры и _. Или введи <code>-</code>.")
+@dp.callback_query(F.data.startswith("length:"))
+async def choose_length(callback: CallbackQuery, state: FSMContext):
+    await callback.answer()
+    length_key = callback.data.split(":", 1)[1]
+    if length_key not in LENGTH_RANGES:
         return
-    data = await state.get_data()
-    if field in ("prefix", "suffix") and len(value) > data.get("length", 32):
-        await message.answer("Фрагмент длиннее username. Введи другой или <code>-</code>.")
-        return
-    if field == "prefix" and value and not value[0].isalpha():
-        await message.answer("Username должен начинаться с латинской буквы. Попробуй ещё раз.")
-        return
-    await state.update_data(**{field: value})
-    await state.set_state(next_state)
-    await message.answer(prompt)
-
-
-@dp.message(Setup.prefix)
-async def set_prefix(message: Message, state: FSMContext):
-    await get_fragment(message, state, "prefix", Setup.contains,
-        "<b>3/7 · Содержит</b>\nНужный фрагмент внутри или <code>-</code>.")
-
-
-@dp.message(Setup.contains)
-async def set_contains(message: Message, state: FSMContext):
-    await get_fragment(message, state, "contains", Setup.suffix,
-        "<b>4/7 · Заканчивается на</b>\nОкончание или <code>-</code>.")
-
-
-@dp.message(Setup.suffix)
-async def set_suffix(message: Message, state: FSMContext):
-    await get_fragment(message, state, "suffix", Setup.exclude,
-        "<b>5/7 · Исключить</b>\nФрагмент, которого не должно быть, или <code>-</code>.")
-
-
-@dp.message(Setup.exclude)
-async def set_exclude(message: Message, state: FSMContext):
-    await get_fragment(message, state, "exclude", Setup.alphabet,
-        "<b>6/7 · Символы</b>\nНабор допустимых символов, например <code>abcxyz0123456789</code>, "
-        "или <code>-</code> для стандартного набора.")
-
-
-@dp.message(Setup.alphabet)
-async def set_alphabet(message: Message, state: FSMContext):
-    value = clean(message.text or "")
-    if value == "-":
-        value = string.ascii_lowercase + string.digits
-    if not value or any(ch not in ALLOWED for ch in value):
-        await message.answer("Только латинские буквы, цифры и _. Попробуй ещё раз.")
-        return
-    value = "".join(dict.fromkeys(value))
-    if not any(ch in string.ascii_lowercase for ch in value):
-        await message.answer("Добавь хотя бы одну латинскую букву: username должен начинаться с неё.")
-        return
-    await state.update_data(alphabet=value)
+    await state.update_data(length=length_key)
     await state.set_state(Setup.amount)
-    await message.answer("<b>7/7 · Количество</b>\nСколько вариантов создать? От 1 до 30.")
+    await callback.message.edit_text(
+        "<b>03 / Количество</b>\nСколько вариантов показать?",
+        reply_markup=amount_menu(),
+    )
 
 
-@dp.message(Setup.amount)
-async def set_amount(message: Message, state: FSMContext):
-    try:
-        amount = int((message.text or "").strip())
-        if not 1 <= amount <= 30:
-            raise ValueError
-    except ValueError:
-        await message.answer("Введи целое число от 1 до 30.")
-        return
-
+@dp.callback_query(F.data == "back:length")
+async def back_to_length(callback: CallbackQuery, state: FSMContext):
+    await callback.answer()
+    await state.set_state(Setup.length)
     data = await state.get_data()
+    style = STYLE_LABELS.get(data.get("style", "all"), "Все стили")
+    await callback.message.edit_text(
+        f"<b>02 / Длина</b>\nСтиль: <b>{style}</b>\nВыбери длину:",
+        reply_markup=length_menu(),
+    )
+
+
+@dp.callback_query(F.data.startswith("amount:"))
+async def choose_amount(callback: CallbackQuery, state: FSMContext):
+    await callback.answer()
     try:
-        found = generate_candidates(
-            length=data["length"],
-            prefix=data.get("prefix", ""),
-            contains=data.get("contains", ""),
-            suffix=data.get("suffix", ""),
-            exclude=data.get("exclude", ""),
-            alphabet=data.get("alphabet", string.ascii_lowercase + string.digits),
-            amount=amount,
-        )
-    except ValueError as exc:
-        await state.clear()
-        await message.answer(f"Не удалось применить фильтры: {exc}. Начни заново: /start")
+        amount = int(callback.data.split(":", 1)[1])
+    except ValueError:
         return
-
+    if amount not in (10, 20, 30):
+        return
+    data = await state.get_data()
+    style = data.get("style", "all")
+    length_key = data.get("length", "any")
+    found = build_candidates(style, length_key, amount)
     await state.clear()
-    if not found:
-        await message.answer("Не получилось подобрать варианты. Ослабь фильтры и попробуй снова.")
-        return
 
-    rows = [[InlineKeyboardButton(text="@" + username, url="https://t.me/" + username)]
-            for username in found]
-    rows.append([InlineKeyboardButton(text="Сгенерировать ещё", callback_data="new")])
-    await message.answer(
-        f"<b>Подходящие варианты: {len(found)}</b>\n"
-        "<i>Это кандидаты, а не подтверждённые свободные username.</i>\n\n"
-        "Нажми на вариант, чтобы открыть ссылку в Telegram.",
-        reply_markup=InlineKeyboardMarkup(inline_keyboard=rows),
+    rows = [[(f"@{username}", f"noop:{username}")] for username in found]
+    rows = [[(f"@{username}", f"noop:{i}")] for i, username in enumerate(found)]
+    # Username buttons open Telegram directly.
+    markup = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="@" + username, url="https://t.me/" + username)]
+        for username in found
+    ] + [[InlineKeyboardButton(text="↻ Ещё варианты", callback_data="new")],
+         [InlineKeyboardButton(text="⌂ В меню", callback_data="home")]])
+    await callback.message.edit_text(
+        f"<b>Подборка готова · {len(found)} вариантов</b>\n"
+        f"<i>{STYLE_LABELS.get(style, 'Все стили')} · {length_key.replace('-', '–') if length_key != 'any' else 'любая длина'}</i>\n\n"
+        "Все варианты без цифр, на основе осмысленных слов. "
+        "Это идеи username, доступность Telegram нужно проверить отдельно.",
+        reply_markup=markup,
+    )
+
+
+@dp.callback_query(F.data.startswith("noop:"))
+async def noop(callback: CallbackQuery):
+    await callback.answer()
+
+
+@dp.callback_query(F.data == "home")
+async def home(callback: CallbackQuery, state: FSMContext):
+    await callback.answer()
+    await state.clear()
+    await callback.message.edit_text(
+        "<b>USERNAME HUNTER</b>\n<i>Curated Telegram usernames</i>",
+        reply_markup=main_menu(),
+    )
+
+
+@dp.callback_query(F.data == "help")
+async def help_callback(callback: CallbackQuery):
+    await callback.answer()
+    await callback.message.edit_text(
+        "<b>О проверке доступности</b>\n\n"
+        "Telegram Bot API не умеет достоверно проверять, можно ли занять "
+        "произвольный личный username. Ссылка, которая не открывается, не доказывает, "
+        "что имя свободно. Бот предлагает идеи, а не обещает свободные имена.",
+        reply_markup=keyboard([[("← В меню", "home")]]),
     )
 
 
