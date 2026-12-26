@@ -14,7 +14,7 @@ from aiogram.filters import Command, CommandStart
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import (
-    Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton
+    Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton, Update
 )
 
 BOT_TOKEN = os.getenv("BOT_TOKEN")
@@ -243,7 +243,7 @@ async def telegram_webhook(request: web.Request):
 
     try:
         data = await request.json()
-        update = __import__("aiogram").types.Update.model_validate(
+        update = Update.model_validate(
             data, context={"bot": bot}
         )
         await dp.feed_update(bot, update)
