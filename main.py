@@ -119,44 +119,56 @@ def amount_menu():
     ])
 
 
+CURATED = {
+    "luxury": [
+        "velvetmuse", "maisonnoir", "ivoryatelier", "sablecouture",
+        "pearlmaison", "cashmereclub", "silkarchive", "opalstudio",
+        "aureliamuse", "satinnoir", "monogrammuse", "atelierluxe",
+        "maisonivory", "celesteatelier", "solenne", "marais",
+        "cashmere", "aurelia", "allure", "couture", "atelier",
+    ],
+    "minimal": [
+        "stillform", "pureform", "monoline", "quietform", "objectstudio",
+        "formarchive", "theoryofmuse", "modernobject", "simplethings",
+        "originstudio", "neutralform", "frameatelier", "still", "origin",
+        "object", "essence", "archive", "volume", "method",
+    ],
+    "french": [
+        "maisonblanche", "fleurnoire", "belleetoile", "ateliermarais",
+        "amourluxe", "maisonfleur", "etoileatelier", "bijoumaison",
+        "soleilnoir", "lumiere", "marais", "bijou", "etoile",
+        "cherie", "maison", "atelier", "couture", "louvre",
+    ],
+    "dark": [
+        "noiratelier", "midnightmuse", "onyxstudio", "nocturnearchive",
+        "shadowmuse", "obsidianclub", "eclipseatelier", "velvetnoir",
+        "ravenstudio", "nocturne", "obsidian", "midnight", "eclipse",
+        "onyx", "umbra", "silence", "noir",
+    ],
+    "soft": [
+        "petalstudio", "lilacmuse", "sundayatelier", "honeyarchive",
+        "vanillasky", "peonyhouse", "serenemuse", "bloomatelier",
+        "graceandco", "angelarchive", "serene", "vanilla", "peony",
+        "solace", "bloom", "petal", "lilac", "grace",
+    ],
+}
+
+
 def build_candidates(style: str, length_key: str, amount: int) -> list[str]:
     low, high = LENGTH_RANGES[length_key]
-    source = list(WORDS.values()) if style == "all" else [WORDS[style]]
-    words = list(dict.fromkeys(word for group in source for word in group))
-    candidates = set()
+    if style == "all":
+        source = [name for group in CURATED.values() for name in group]
+    else:
+        source = CURATED[style]
 
-    # First include real dictionary words that fit the chosen range.
-    for word in words:
-        if low <= len(word) <= high:
-            candidates.add(word)
-
-    # Then combine meaningful words into readable, pronounceable handles.
-    for first in words:
-        for second in words:
-            if first == second:
-                continue
-            joined = first + second
-            if low <= len(joined) <= high:
-                candidates.add(joined)
-            separated = first + "_" + second
-            if low <= len(separated) <= high:
-                candidates.add(separated)
-
-    # Cross-style combinations add variety without random character strings.
-    if style != "all":
-        for other_style, other_words in WORDS.items():
-            if other_style == style:
-                continue
-            for first in WORDS[style]:
-                for second in other_words:
-                    joined = first + second
-                    if low <= len(joined) <= high:
-                        candidates.add(joined)
-
-    result = list(candidates)
-    rng.shuffle(result)
-    return result[:amount]
-
+    # Only hand-picked words and coherent combinations; never random characters.
+    candidates = list(dict.fromkeys(
+        name for name in source
+        if low <= len(name) <= high
+        and all(ch in string.ascii_lowercase + "_" for ch in name)
+    ))
+    rng.shuffle(candidates)
+    return candidates[:amount]
 
 @dp.message(CommandStart())
 async def start(message: Message, state: FSMContext):
