@@ -1,3 +1,4 @@
+import hashlib
 import hmac
 import logging
 import os
@@ -40,6 +41,12 @@ class Setup(StatesGroup):
     exclude = State()
     alphabet = State()
     amount = State()
+
+
+def get_webhook_secret() -> str:
+    """Convert Render's secret to Telegram's allowed ASCII token format."""
+    raw = os.getenv("WEBHOOK_SECRET", "")
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest() if raw else ""
 
 
 def menu() -> InlineKeyboardMarkup:
@@ -283,7 +290,7 @@ async def health(request: web.Request):
 
 
 async def telegram_webhook(request: web.Request):
-    secret = os.getenv("WEBHOOK_SECRET", "")
+    secret = get_webhook_secret()
     supplied = request.headers.get("X-Telegram-Bot-Api-Secret-Token", "")
     if not secret or not hmac.compare_digest(secret, supplied):
         raise web.HTTPForbidden(text="Invalid webhook secret")
@@ -299,7 +306,7 @@ async def telegram_webhook(request: web.Request):
 
 async def on_startup(app: web.Application):
     external_url = os.getenv("RENDER_EXTERNAL_URL", "").rstrip("/")
-    secret = os.getenv("WEBHOOK_SECRET", "")
+    secret = get_webhook_secret()
     if not external_url or not secret:
         raise RuntimeError("RENDER_EXTERNAL_URL and WEBHOOK_SECRET must be set.")
     await bot.set_webhook(
