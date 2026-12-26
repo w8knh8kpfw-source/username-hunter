@@ -3,6 +3,9 @@ import logging
 import os
 import random
 import string
+import hmac
+
+from aiohttp import web
 
 from aiogram import Bot, Dispatcher, F
 from aiogram.client.default import DefaultBotProperties
@@ -228,10 +231,55 @@ async def set_amount(message: Message, state: FSMContext):
     )
 
 
-async def main():
-    log.info("Username Hunter is starting")
-    await dp.start_polling(bot)
+async def health(request: web.Request):
+    return web.json_response({"status": "ok", "service": "username-hunter"})
+
+
+async def telegram_webhook(request: web.Request):
+    secret = os.getenv("WEBHOOK_SECRET", "")
+    supplied = request.headers.get("X-Telegram-Bot-Api-Secret-Token", "")
+    if not secret or not hmac.compare_digest(secret, supplied):
+        raise web.HTTPForbidden(text="Invalid webhook secret")
+
+    try:
+        data = await request.json()
+        update = __import__("aiogram").types.Update.model_validate(
+            data, context={"bot": bot}
+        )
+        await dp.feed_update(bot, update)
+    except Exception:
+        log.exception("Failed to process Telegram update")
+        raise web.HTTPBadRequest(text="Invalid update")
+    return web.Response(text="OK")
+
+
+async def on_startup(app: web.Application):
+    external_url = os.getenv("RENDER_EXTERNAL_URL", "").rstrip("/")
+    secret = os.getenv("WEBHOOK_SECRET", "")
+    if not external_url or not secret:
+        raise RuntimeError("RENDER_EXTERNAL_URL and WEBHOOK_SECRET must be set.")
+    webhook_url = f"{external_url}/telegram-webhook"
+    await bot.set_webhook(
+        webhook_url,
+        secret_token=secret,
+        allowed_updates=dp.resolve_used_update_types()
+    )
+    log.info("Webhook configured: %s", webhook_url)
+
+
+async def on_cleanup(app: web.Application):
+    await bot.session.close()
+
+
+def create_app() -> web.Application:
+    app = web.Application()
+    app.router.add_get("/", health)
+    app.router.add_post("/telegram-webhook", telegram_webhook)
+    app.on_startup.append(on_startup)
+    app.on_cleanup.append(on_cleanup)
+    return app
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    app = create_app()
+    web.run_app(app, host="0.0.0.0", port=int(os.getenv("PORT", "10000")))
