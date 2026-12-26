@@ -4,6 +4,12 @@ import logging
 import os
 import random
 import string
+import asyncio
+
+from telethon import TelegramClient
+from telethon.sessions import StringSession
+from telethon.tl.functions.account import CheckUsernameRequest
+from telethon.errors import UsernameOccupiedError, UsernameInvalidError, FloodWaitError, RPCError
 
 from aiohttp import web
 from aiogram import Bot, Dispatcher, F
@@ -23,6 +29,8 @@ log = logging.getLogger("username_hunter")
 bot = Bot(BOT_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
 dp = Dispatcher()
 rng = random.SystemRandom()
+user_client = None
+username_checker_ready = False
 
 # Curated words: meaningful, readable, brand-like handles. Digits are never generated.
 WORDS = {
@@ -244,22 +252,53 @@ async def choose_amount(callback: CallbackQuery, state: FSMContext):
     data = await state.get_data()
     style = data.get("style", "all")
     length_key = data.get("length", "any")
-    found = build_candidates(style, length_key, amount)
+    candidates = build_candidates(style, length_key, amount * 4)
     await state.clear()
 
-    rows = [[(f"@{username}", f"noop:{username}")] for username in found]
-    rows = [[(f"@{username}", f"noop:{i}")] for i, username in enumerate(found)]
-    # Username buttons open Telegram directly.
+    if not username_checker_ready or user_client is None:
+        await callback.message.edit_text(
+            "<b>Проверка пока не настроена</b>\\n\\n"
+            "Нужны API_ID, API_HASH и TELEGRAM_SESSION в секретных переменных Render. "
+            "Непроверенные имена не показываем.",
+            reply_markup=keyboard([[( "← В меню", "home")]]),
+        )
+        return
+
+    found = []
+    for username in candidates:
+        try:
+            available = await user_client(CheckUsernameRequest(username=username))
+            if available:
+                found.append(username)
+            if len(found) >= amount:
+                break
+            await asyncio.sleep(1.2)
+        except (UsernameOccupiedError, UsernameInvalidError):
+            continue
+        except FloodWaitError as exc:
+            log.warning("Telegram rate limit: wait %s seconds", exc.seconds)
+            break
+        except RPCError:
+            log.exception("Username availability check failed")
+            continue
+
+    if not found:
+        await callback.message.edit_text(
+            "<b>Свободные варианты не найдены</b>\\n\\n"
+            "Telegram не подтвердил доступность среди проверенных имён. Попробуй позже.",
+            reply_markup=keyboard([[( "↻ Ещё варианты", "new")], [( "⌂ В меню", "home")]]),
+        )
+        return
+
     markup = InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="@" + username, url="https://t.me/" + username)]
         for username in found
     ] + [[InlineKeyboardButton(text="↻ Ещё варианты", callback_data="new")],
          [InlineKeyboardButton(text="⌂ В меню", callback_data="home")]])
     await callback.message.edit_text(
-        f"<b>Подборка готова · {len(found)} вариантов</b>\n"
-        f"<i>{STYLE_LABELS.get(style, 'Все стили')} · {length_key.replace('-', '–') if length_key != 'any' else 'любая длина'}</i>\n\n"
-        "Все варианты без цифр, на основе осмысленных слов. "
-        "Это идеи username, доступность Telegram нужно проверить отдельно.",
+        f"<b>Telegram подтвердил доступность · {len(found)}</b>\\n"
+        f"<i>{STYLE_LABELS.get(style, 'Все стили')} · {length_key.replace('-', '–') if length_key != 'any' else 'любая длина'}</i>\\n\\n"
+        "Статус актуален на момент проверки и может измениться.",
         reply_markup=markup,
     )
 
@@ -311,6 +350,24 @@ async def telegram_webhook(request: web.Request):
 
 
 async def on_startup(app: web.Application):
+    global user_client, username_checker_ready
+    api_id, api_hash, session = os.getenv("API_ID"), os.getenv("API_HASH"), os.getenv("TELEGRAM_SESSION")
+    if api_id and api_hash and session:
+        try:
+            user_client = TelegramClient(StringSession(session), int(api_id), api_hash)
+            await user_client.connect()
+            username_checker_ready = await user_client.is_user_authorized()
+            if not username_checker_ready:
+                log.error("Checker session is not authorized.")
+                await user_client.disconnect()
+                user_client = None
+        except Exception:
+            log.exception("Could not initialize Telegram username checker")
+            user_client = None
+            username_checker_ready = False
+    else:
+        log.warning("Checker credentials missing; availability checks disabled.")
+
     external_url = os.getenv("RENDER_EXTERNAL_URL", "").rstrip("/")
     secret = get_webhook_secret()
     if not external_url or not secret:
@@ -324,6 +381,8 @@ async def on_startup(app: web.Application):
 
 
 async def on_cleanup(app: web.Application):
+    if user_client is not None:
+        await user_client.disconnect()
     await bot.session.close()
 
 
