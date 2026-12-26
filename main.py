@@ -187,19 +187,21 @@ async def set_amount(message: Message, state: FSMContext):
 
     found = set()
     attempts = 0
+    middle_length = length - len(prefix) - len(suffix)
+    if middle_length < 0:
+        await state.clear()
+        await message.answer("Начальный и конечный фрагменты не помещаются в выбранную длину.")
+        return
+
     while len(found) < amount and attempts < 25000:
         attempts += 1
-        chars = [rng.choice(alphabet) for _ in range(length)]
-        candidate = "".join(chars)
-        if prefix and not candidate.startswith(prefix):
+        middle = "".join(rng.choice(alphabet) for _ in range(middle_length))
+        candidate = prefix + middle + suffix
+        if not candidate or not candidate[0].isalpha():
             continue
         if contains and contains not in candidate:
             continue
-        if suffix and not candidate.endswith(suffix):
-            continue
         if exclude and exclude in candidate:
-            continue
-        if not candidate[0].isalpha():
             continue
         found.add(candidate)
 
